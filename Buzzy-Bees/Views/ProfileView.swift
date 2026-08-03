@@ -19,6 +19,7 @@ struct ProfileView: View {
     @State private var isDeletingAccount = false
     @State private var avatarGlow = false
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @State private var showBlockedUsers = false
 
     private var currentUser: User? { authManager.currentUser }
 
@@ -154,6 +155,23 @@ struct ProfileView: View {
                             notificationStatus = await NotificationManager.shared.currentAuthorizationStatus()
                         }
 
+                        // Safety: manage blocked users
+                        VStack(alignment: .leading, spacing: 0) {
+                            SectionHeader(title: "Privacy & Safety")
+                            Button {
+                                showBlockedUsers = true
+                            } label: {
+                                InfoRow(
+                                    icon: "person.slash",
+                                    label: "Blocked Users",
+                                    value: eventManager.blockedUsers.isEmpty ? "None" : "\(eventManager.blockedUsers.count)"
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .background(RoundedRectangle(cornerRadius: 16).fill(AppTheme.darkGray.opacity(0.4)).overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.gold.opacity(0.15), lineWidth: 1)))
+                        .padding(.horizontal)
+
                         // Feature 5: Echo history from events the user organized
                         let organizerEchoes = eventManager.events
                             .filter { $0.userId == currentUser?.email && !$0.echoes.isEmpty }
@@ -258,6 +276,9 @@ struct ProfileView: View {
             } message: {
                 Text("This permanently deletes your account and everything tied to it — events you created, and your RSVPs on other events. This can't be undone.")
             }
+            .sheet(isPresented: $showBlockedUsers) {
+                BlockedUsersView()
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -357,6 +378,62 @@ private struct InfoRow: View {
                 .padding(.trailing, 16)
         }
         .padding(.vertical, 12)
+    }
+}
+
+private struct BlockedUsersView: View {
+    @Environment(EventManager.self) private var eventManager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppTheme.black.ignoresSafeArea()
+
+                if eventManager.blockedUsers.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "person.slash")
+                            .font(.system(size: 40))
+                            .foregroundStyle(AppTheme.gold.opacity(0.4))
+                        Text("No Blocked Users")
+                            .font(.headline)
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text("You can block someone from any event's detail page.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.5))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 40)
+                    }
+                } else {
+                    List {
+                        ForEach(eventManager.blockedUsers, id: \.self) { email in
+                            HStack {
+                                Text(email).foregroundStyle(.white.opacity(0.9))
+                                Spacer()
+                                Button("Unblock") {
+                                    eventManager.unblockUser(email: email)
+                                }
+                                .font(.subheadline.bold())
+                                .foregroundStyle(AppTheme.gold)
+                            }
+                            .listRowBackground(AppTheme.darkGray.opacity(0.4))
+                        }
+                    }
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .navigationTitle("Blocked Users")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(AppTheme.black, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.foregroundStyle(AppTheme.gold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 

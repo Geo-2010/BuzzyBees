@@ -62,12 +62,12 @@ Suggested primary: Social Networking
 Suggested secondary: Lifestyle
 
 ## Age Rating
-No objectionable content built into the app itself, but since it hosts
-user-generated event descriptions with no automated moderation yet, be
-conservative in the App Store Connect age rating questionnaire (the
-"User Generated Content" question) — likely 12+ or 17+ depending on how
-that's answered. Consider adding basic moderation before launch if aiming
-for a lower rating.
+The app now has the pieces Apple's User Generated Content questionnaire asks
+about: server-side content filtering on event titles/descriptions, a report
+mechanism per event, and the ability to block another user (their events
+disappear from your feed immediately). Answer the "User Generated Content"
+question accordingly — this should support a rating in the 12+ range rather
+than 17+.
 
 ## App Privacy (App Store Connect questionnaire)
 Matches `PrivacyInfo.xcprivacy` and `privacy.html`:

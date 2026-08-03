@@ -46,8 +46,13 @@ struct ContentFilter {
         for word in blockedWords {
             let cleanedWord = word.replacingOccurrences(of: "[^a-z0-9]", with: "", options: .regularExpression)
 
-            // Check if the word appears in the text
-            if cleaned.contains(cleanedWord) {
+            // Only do a blanket substring match for words that stay reasonably
+            // long/unambiguous after stripping symbols. Below that, "cleaned"
+            // versions of leetspeak entries like "s**t" collapse to something
+            // like "st" — a 2-letter fragment that appears inside huge numbers
+            // of ordinary words ("test", "study", "first", "start"...). Short
+            // words instead rely solely on the word-boundary check below.
+            if cleanedWord.count >= 4, cleaned.contains(cleanedWord) {
                 return false
             }
 

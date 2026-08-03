@@ -81,6 +81,7 @@ class EventManager {
         events = []
         knownEventIds = []
         currentUserId = nil
+        blockedUsers = []
         try? FileManager.default.removeItem(at: storageURL)
     }
 
@@ -96,6 +97,11 @@ class EventManager {
 
     // Feature 6: Plus-One token count
     var plusOnesRemaining: Int = 3
+
+    // Safety: users this account has blocked. Server already hides their events
+    // from fetchEvents once authenticated, but the UI needs this list to show
+    // block/unblock state.
+    var blockedUsers: [String] = []
 
     var filteredEvents: [Event] {
         var result = events
@@ -222,6 +228,7 @@ class EventManager {
             cleanupPastEvents()
             saveEventsToLocal()
             refreshPlusOnes()
+            refreshBlockedUsers()
 
             let notificationManager = NotificationManager.shared
 
@@ -607,6 +614,46 @@ class EventManager {
         Task {
             let count = try? await api.fetchPlusOnesRemaining()
             await MainActor.run { plusOnesRemaining = count ?? 3 }
+        }
+    }
+
+    // MARK: - Safety: Block / Report
+
+    func refreshBlockedUsers() {
+        Task {
+            let list = try? await api.fetchBlockedUsers()
+            await MainActor.run { blockedUsers = list ?? [] }
+        }
+    }
+
+    func blockUser(email: String) {
+        Task {
+            guard let updated = try? await api.blockUser(email: email) else { return }
+            await MainActor.run { blockedUsers = updated }
+            await fetchEventsFromServer()
+        }
+    }
+
+    func unblockUser(email: String) {
+        Task {
+            guard let updated = try? await api.unblockUser(email: email) else { return }
+            await MainActor.run { blockedUsers = updated }
+            await fetchEventsFromServer()
+        }
+    }
+
+    func isBlocked(_ email: String) -> Bool {
+        blockedUsers.contains(email)
+    }
+
+    @MainActor
+    func reportEvent(eventId: UUID, reason: String) async -> Bool {
+        do {
+            try await api.reportEvent(eventId: eventId, reason: reason)
+            return true
+        } catch {
+            errorMessage = (error as? APIServiceError)?.errorDescription ?? "Couldn't submit report."
+            return false
         }
     }
 

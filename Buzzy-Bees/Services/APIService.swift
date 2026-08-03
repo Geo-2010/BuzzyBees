@@ -341,6 +341,67 @@ class APIService {
         catch { throw APIServiceError.networkError(error) }
     }
 
+    // MARK: - Safety: Block / Report
+
+    private struct BlockedUsersResponse: Codable { let blockedUsers: [String] }
+
+    func blockUser(email: String) async throws -> [String] {
+        guard let url = URL(string: "\(baseURL)/api/users/block") else { throw APIServiceError.invalidURL }
+        let body = try encoder.encode(["email": email])
+        let request = authenticatedRequest(url: url, method: "POST", body: body)
+        return try await sendBlockRequest(request)
+    }
+
+    func unblockUser(email: String) async throws -> [String] {
+        guard let url = URL(string: "\(baseURL)/api/users/unblock") else { throw APIServiceError.invalidURL }
+        let body = try encoder.encode(["email": email])
+        let request = authenticatedRequest(url: url, method: "POST", body: body)
+        return try await sendBlockRequest(request)
+    }
+
+    func fetchBlockedUsers() async throws -> [String] {
+        guard let url = URL(string: "\(baseURL)/api/users/blocked") else { throw APIServiceError.invalidURL }
+        let request = authenticatedRequest(url: url, method: "GET")
+        return try await sendBlockRequest(request)
+    }
+
+    private func sendBlockRequest(_ request: URLRequest) async throws -> [String] {
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw APIServiceError.unknownError }
+            if http.statusCode == 401 { handleUnauthorized(); throw APIServiceError.unauthorized }
+            if http.statusCode != 200 {
+                let msg = (try? decoder.decode(APIError.self, from: data))?.error
+                    ?? "Server returned status \(http.statusCode)"
+                throw APIServiceError.serverError(msg)
+            }
+            return try decoder.decode(BlockedUsersResponse.self, from: data).blockedUsers
+        } catch let e as APIServiceError { throw e }
+        catch let e as DecodingError { throw APIServiceError.decodingError(e) }
+        catch { throw APIServiceError.networkError(error) }
+    }
+
+    func reportEvent(eventId: UUID, reason: String) async throws {
+        guard let url = URL(string: "\(baseURL)/api/events/\(eventId.uuidString)/report") else {
+            throw APIServiceError.invalidURL
+        }
+        let body = try encoder.encode(["reason": reason])
+        let request = authenticatedRequest(url: url, method: "POST", body: body)
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw APIServiceError.unknownError }
+            if http.statusCode == 401 { handleUnauthorized(); throw APIServiceError.unauthorized }
+            if http.statusCode != 200 {
+                let msg = (try? decoder.decode(APIError.self, from: data))?.error
+                    ?? "Server returned status \(http.statusCode)"
+                throw APIServiceError.serverError(msg)
+            }
+        } catch let e as APIServiceError { throw e }
+        catch let e as DecodingError { throw APIServiceError.decodingError(e) }
+        catch { throw APIServiceError.networkError(error) }
+    }
+
     func register(
         email: String,
         password: String,

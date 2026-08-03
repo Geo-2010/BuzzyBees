@@ -23,6 +23,11 @@ struct EventDetailView: View {
     @State private var showCalendarError = false
     @State private var calendarErrorMessage = ""
 
+    // Safety: report / block
+    @State private var showReportDialog = false
+    @State private var showBlockConfirm = false
+    @State private var showReportSubmitted = false
+
     // Feature 4: En Route
     @State private var travelStatus: String = "none"  // "none", "en_route", "arrived"
 
@@ -112,6 +117,27 @@ struct EventDetailView: View {
                     Button("Edit") { showEditEvent = true }
                         .foregroundStyle(AppTheme.gold)
                 }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            showReportDialog = true
+                        } label: {
+                            Label("Report Event", systemImage: "flag")
+                        }
+                        Button(role: .destructive) {
+                            showBlockConfirm = true
+                        } label: {
+                            Label(
+                                eventManager.isBlocked(currentEvent.userId) ? "Unblock Organizer" : "Block Organizer",
+                                systemImage: "person.slash"
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(AppTheme.gold)
+                    }
+                }
             }
         }
         .sheet(isPresented: $showEditEvent) {
@@ -158,6 +184,31 @@ struct EventDetailView: View {
             Button("OK", role: .cancel) { }
         } message: {
             Text(calendarErrorMessage)
+        }
+        .confirmationDialog("Why are you reporting this event?", isPresented: $showReportDialog, titleVisibility: .visible) {
+            Button("Spam") { submitReport(reason: "Spam") }
+            Button("Inappropriate content") { submitReport(reason: "Inappropriate content") }
+            Button("Harassment") { submitReport(reason: "Harassment") }
+            Button("Other") { submitReport(reason: "Other") }
+            Button("Cancel", role: .cancel) { }
+        }
+        .alert(
+            eventManager.isBlocked(currentEvent.userId) ? "Unblock Organizer?" : "Block Organizer?",
+            isPresented: $showBlockConfirm
+        ) {
+            Button(eventManager.isBlocked(currentEvent.userId) ? "Unblock" : "Block", role: .destructive) {
+                toggleBlockOrganizer()
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text(eventManager.isBlocked(currentEvent.userId)
+                ? "You'll start seeing this organizer's events again."
+                : "You won't see events from this organizer anymore, and they won't be notified.")
+        }
+        .alert("Report Submitted", isPresented: $showReportSubmitted) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("Thanks — we'll review this event.")
         }
     }
 
@@ -579,6 +630,25 @@ struct EventDetailView: View {
                 }
             }
         }
+    }
+
+    private func submitReport(reason: String) {
+        Task {
+            let success = await eventManager.reportEvent(eventId: event.id, reason: reason)
+            if success {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showReportSubmitted = true
+            }
+        }
+    }
+
+    private func toggleBlockOrganizer() {
+        if eventManager.isBlocked(currentEvent.userId) {
+            eventManager.unblockUser(email: currentEvent.userId)
+        } else {
+            eventManager.blockUser(email: currentEvent.userId)
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
     private func openInMaps() {

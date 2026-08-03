@@ -29,6 +29,8 @@ from dateutil import parser as date_parser
 import uuid
 import os
 import json
+import re
+import unicodedata
 import bcrypt
 import logging
 
@@ -109,6 +111,10 @@ class User(db.Model):
     security_question = db.Column(db.String(200), nullable=True)
     security_answer_hashes = db.Column(db.Text, default='[]')
 
+    # Safety: users this account has blocked (JSON array of emails). Events
+    # created by a blocked user are hidden from this user's feed server-side.
+    blocked_users = db.Column(db.Text, default='[]')
+
     def set_password(self, password: str):
         self.password_hash = bcrypt.hashpw(
             password.encode('utf-8'), bcrypt.gensalt()
@@ -180,6 +186,10 @@ class Event(db.Model):
 
     # Feature 6: Plus-One guests (JSON array of {inviterEmail, guestName, ts})
     plus_one_guests = db.Column(db.Text, default='[]')
+
+    # Safety: reports filed against this event (JSON array of {reporterEmail, reason, ts}).
+    # Not exposed to clients via to_dict — reports are for moderation only.
+    reports = db.Column(db.Text, default='[]')
 
     def to_dict(self, requester=None):
         """Convert event to dictionary for JSON response."""
@@ -340,6 +350,59 @@ def _csv_join(items):
     return ','.join(items)
 
 
+# ── Content filter (server-side) ──────────────────────────────────────────────
+# Mirrors ContentFilter.swift. The iOS app already blocks this client-side, but
+# that alone doesn't stop anyone calling this API directly — enforcing it here
+# too is required for Apple's User Generated Content guideline (1.2) to mean
+# anything, since the guideline is about what's actually postable, not just
+# what the official client happens to prevent.
+_BLOCKED_WORDS = {
+    "fuck", "shit", "ass", "damn", "bitch", "bastard", "crap",
+    "dick", "cock", "pussy", "cunt", "whore", "slut",
+    "fag", "faggot", "dyke", "retard", "retarded",
+    "nigger", "nigga", "chink", "spic", "wetback", "kike",
+    "cracker", "honky", "gook", "jap", "beaner",
+    "kill", "murder", "rape", "terrorist", "bomb",
+    "cocaine", "heroin", "meth",
+    "f*ck", "sh*t", "b*tch", "f**k", "s**t",
+    "fuk", "fck", "btch", "azz",
+}
+
+_ALNUM_RE = re.compile(r'[^a-z0-9]')
+
+
+def _is_content_safe(text: str) -> bool:
+    """Normalizes lookalike Unicode/diacritics, then checks against the blocked list."""
+    normalized = unicodedata.normalize('NFKD', text or '')
+    ascii_only = normalized.encode('ascii', 'ignore').decode('ascii').lower()
+    cleaned = _ALNUM_RE.sub('', ascii_only)
+    for word in _BLOCKED_WORDS:
+        cleaned_word = _ALNUM_RE.sub('', word.lower())
+
+        # Only do a blanket substring match for words that stay reasonably
+        # long/unambiguous after stripping symbols. Below that, "cleaned"
+        # versions of leetspeak entries like "s**t" collapse to something
+        # like "st" — a 2-letter fragment that appears inside huge numbers
+        # of ordinary words ("test", "study", "first", "start"...). Short
+        # words instead rely solely on the word-boundary check below.
+        if len(cleaned_word) >= 4 and cleaned_word in cleaned:
+            return False
+
+        pattern = r'\b' + re.escape(word.lower()) + r'\b'
+        if re.search(pattern, ascii_only):
+            return False
+    return True
+
+
+def _validate_content(title: str, description: str):
+    """Returns an error message if title/description contain blocked content, else None."""
+    if not _is_content_safe(title):
+        return "The title contains inappropriate language. Please use respectful words."
+    if not _is_content_safe(description):
+        return "The description contains inappropriate language. Please use respectful words."
+    return None
+
+
 # Create tables and run lightweight migrations
 with app.app_context():
     db.create_all()
@@ -374,6 +437,7 @@ with app.app_context():
             ("arrived_users", "TEXT DEFAULT ''"),
             ("echoes", "TEXT DEFAULT '[]'"),
             ("plus_one_guests", "TEXT DEFAULT '[]'"),
+            ("reports", "TEXT DEFAULT '[]'"),
         ]
         for col_name, col_def in new_event_cols:
             try:
@@ -388,6 +452,7 @@ with app.app_context():
             ("plus_ones_reset_date", "DATETIME"),
             ("security_question", "VARCHAR(200)"),
             ("security_answer_hashes", "TEXT DEFAULT '[]'"),
+            ("blocked_users", "TEXT DEFAULT '[]'"),
         ]
         for col_name, col_def in new_user_cols:
             try:
@@ -589,6 +654,17 @@ def get_events():
 
     query = Event.query
 
+    # Safety: hide events from anyone the requester has blocked.
+    if requester:
+        requester_user = User.query.filter_by(email=requester).first()
+        if requester_user:
+            try:
+                blocked = json.loads(requester_user.blocked_users or '[]')
+            except Exception:
+                blocked = []
+            if blocked:
+                query = query.filter(~Event.user_id.in_(blocked))
+
     if user_id:
         query = query.filter_by(user_id=user_id)
     if event_type:
@@ -655,6 +731,10 @@ def create_event():
         return jsonify({'error': 'Description must be at least 10 characters'}), 400
     if len(description) > 2000:
         return jsonify({'error': 'Description must be 2000 characters or less'}), 400
+
+    content_error = _validate_content(data['title'], description)
+    if content_error:
+        return jsonify({'error': content_error}), 400
 
     # Server-side events-per-day limit (mirrors the frontend 5/day cap)
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -740,6 +820,12 @@ def update_event(event_id):
     if 'minimumAge' in data and data['minimumAge'] is not None:
         if data['minimumAge'] not in VALID_MIN_AGES:
             return jsonify({'error': f'Minimum age must be one of: {VALID_MIN_AGES}'}), 400
+
+    content_error = _validate_content(
+        data.get('title', event.title), data.get('description', event.description)
+    )
+    if content_error:
+        return jsonify({'error': content_error}), 400
 
     try:
         if 'title' in data:
@@ -1024,6 +1110,129 @@ def delete_account():
         db.session.rollback()
         logger.error(f"Failed to delete account {current_user}: {e}")
         return jsonify({'error': 'Failed to delete account'}), 500
+
+
+# ── Safety: Block / Report ─────────────────────────────────────────────────────
+# Required by Apple's User Generated Content guideline (1.2) alongside the
+# content filter above: a way to block abusive users and report bad content.
+
+@app.route('/api/users/block', methods=['POST'])
+@jwt_required()
+@limiter.limit("20 per minute")
+def block_user():
+    """Block another user by email. Their events are hidden from your feed."""
+    current_user = get_jwt_identity()
+    data = request.get_json() or {}
+    target = data.get('email', '').strip().lower()
+
+    if not target:
+        return jsonify({'error': 'Email is required'}), 400
+    if target == current_user:
+        return jsonify({'error': "You can't block yourself"}), 400
+
+    user = User.query.filter_by(email=current_user).first()
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+
+    try:
+        blocked = json.loads(user.blocked_users or '[]')
+    except Exception:
+        blocked = []
+
+    if target not in blocked:
+        blocked.append(target)
+        user.blocked_users = json.dumps(blocked)
+        try:
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            logger.error(f"Failed to block user for {current_user}: {e}")
+            return jsonify({'error': 'Failed to block user'}), 500
+
+    return jsonify({'blockedUsers': blocked})
+
+
+@app.route('/api/users/unblock', methods=['POST'])
+@jwt_required()
+@limiter.limit("20 per minute")
+def unblock_user():
+    """Remove a user from your block list."""
+    current_user = get_jwt_identity()
+    data = request.get_json() or {}
+    target = data.get('email', '').strip().lower()
+
+    user = User.query.filter_by(email=current_user).first()
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+
+    try:
+        blocked = json.loads(user.blocked_users or '[]')
+    except Exception:
+        blocked = []
+
+    if target in blocked:
+        blocked.remove(target)
+        user.blocked_users = json.dumps(blocked)
+        try:
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            logger.error(f"Failed to unblock user for {current_user}: {e}")
+            return jsonify({'error': 'Failed to unblock user'}), 500
+
+    return jsonify({'blockedUsers': blocked})
+
+
+@app.route('/api/users/blocked', methods=['GET'])
+@jwt_required()
+def get_blocked_users():
+    """List who the authenticated user has blocked."""
+    current_user = get_jwt_identity()
+    user = User.query.filter_by(email=current_user).first()
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+    try:
+        blocked = json.loads(user.blocked_users or '[]')
+    except Exception:
+        blocked = []
+    return jsonify({'blockedUsers': blocked})
+
+
+@app.route('/api/events/<event_id>/report', methods=['POST'])
+@jwt_required()
+@limiter.limit("10 per minute")
+def report_event(event_id):
+    """File a report against an event for moderation review."""
+    current_user = get_jwt_identity()
+    event = db.session.get(Event, event_id)
+    if not event:
+        return jsonify({'error': 'Event not found'}), 404
+
+    data = request.get_json() or {}
+    reason = data.get('reason', '').strip()
+    if not reason or len(reason) > 200:
+        return jsonify({'error': 'A reason (1-200 characters) is required'}), 400
+
+    try:
+        reports = json.loads(event.reports or '[]')
+    except Exception:
+        reports = []
+
+    reports.append({
+        'reporterEmail': current_user,
+        'reason': reason,
+        'ts': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    })
+    event.reports = json.dumps(reports)
+
+    try:
+        db.session.commit()
+        logger.info(f"Event {event_id} reported by {current_user}: {reason}")
+        return jsonify({'message': 'Report submitted'})
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Failed to report event {event_id}: {e}")
+        return jsonify({'error': 'Failed to submit report'}), 500
 
 
 # ── Feature 4: En Route Status ─────────────────────────────────────────────────
